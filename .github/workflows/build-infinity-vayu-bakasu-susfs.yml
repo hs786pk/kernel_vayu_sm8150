@@ -108,7 +108,7 @@ jobs:
             clang-18 --version | head -1
           fi
 
-      - name: Integrate BakaSU + in-kernel SUSFS 2.4.0
+      - name: Integrate BakaSU (SUSFS already in tree)
         working-directory: kernel
         run: |
           set -euo pipefail
@@ -117,16 +117,10 @@ jobs:
           bash /tmp/ksu-setup.sh main
           test -e drivers/kernelsu/Makefile
 
-          curl -LSs -o /tmp/susfs_4.14.patch \
-            https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/mainline/Patches/Patch/susfs_patch_to_4.14.patch
-          if ! patch -p1 --forward --fuzz=3 < /tmp/susfs_4.14.patch; then
-            echo "SUSFS 4.14 patch rejected"
-            find . -name '*.rej' -print
-            exit 1
-          fi
-
-          grep -R --include='*.h' -n 'SUSFS_VERSION' include/linux fs | head
-          grep -R --include='susfs*.h' -q 'SUSFS_VERSION "v2.4.0"' include/linux
+          echo "=== SUSFS already in source ==="
+          ls -l fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h
+          grep -R -n 'SUSFS_VERSION' include/linux fs/susfs.c | head
+          grep -R -q 'SUSFS_VERSION' include/linux
 
       - name: Fix known source breaks
         working-directory: kernel
