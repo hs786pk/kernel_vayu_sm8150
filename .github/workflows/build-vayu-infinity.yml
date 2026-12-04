@@ -166,6 +166,12 @@ jobs:
           grep -qx 'CONFIG_LITTLE_CPU_MASK=15' out/.config
           grep -qx 'CONFIG_BIG_CPU_MASK=112' out/.config
           grep -qx 'CONFIG_PRIME_CPU_MASK=128' out/.config
+      - name: Fix arch_set_freq_scale prototype
+        working-directory: kernel
+        run: |
+          sed -i 's/arch_set_freq_scale(struct cpumask \*cpus/arch_set_freq_scale(const struct cpumask *cpus/' \
+            drivers/base/arch_topology.c
+          grep -n 'arch_set_freq_scale' drivers/base/arch_topology.c | head -5          
       - name: Build (Image + dtbs + dtbo)
         working-directory: kernel
         run: |
