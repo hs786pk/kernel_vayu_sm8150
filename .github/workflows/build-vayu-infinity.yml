@@ -171,7 +171,13 @@ jobs:
         run: |
           sed -i 's/arch_set_freq_scale(struct cpumask \*cpus/arch_set_freq_scale(const struct cpumask *cpus/' \
             drivers/base/arch_topology.c
-          grep -n 'arch_set_freq_scale' drivers/base/arch_topology.c | head -5          
+          grep -n 'arch_set_freq_scale' drivers/base/arch_topology.c | head -5        
+      - name: Drop duplicate copy_from_kernel_nofault
+        working-directory: kernel
+        run: |
+          sed -i 's|#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0) // probe_kernel_read|#if 0 /* already static inline in uaccess.h */|' \
+            drivers/fgetpriority/main.c
+          grep -n 'copy_from_kernel_nofault\|probe_kernel_read' drivers/fgetpriority/main.c | head -20          
       - name: Build (Image + dtbs + dtbo)
         working-directory: kernel
         run: |
