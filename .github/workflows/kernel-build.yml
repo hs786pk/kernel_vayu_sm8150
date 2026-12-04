@@ -56,7 +56,7 @@ jobs:
       - name: Checkout kernel source
         uses: actions/checkout@v4
         with:
-          ref: oos-miniBpf515-stag2
+          ref: oos-infinity15
           path: kernel
           fetch-depth: 1
 
