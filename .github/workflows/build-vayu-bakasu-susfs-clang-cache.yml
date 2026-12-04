@@ -138,9 +138,6 @@ jobs:
           ls -l fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h
           grep -R -n 'SUSFS_VERSION' include/linux fs/susfs.c | head
           grep -R -q 'SUSFS_VERSION' include/linux
-          sed -i 's/error You should integrate/warning You should integrate/' \
-            KernelSU/kernel/tools/inline_hook_check.mk
-          grep -n 'warning You should integrate' KernelSU/kernel/tools/inline_hook_check.mk
           awk '
             /#if LINUX_VERSION_CODE < KERNEL_VERSION\(5, 8, 0\)/ {
               hold = $0
@@ -159,6 +156,91 @@ jobs:
           mv /tmp/kernel_compat.h drivers/kernelsu/compat/kernel_compat.h
           grep -n -A1 'copy_from_kernel_nofault' drivers/kernelsu/compat/kernel_compat.h | head -20
 
+      - name: Insert BakaSU SUSFS hooks
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          add_before() {
+            file="$1"
+            anchor="$2"
+            tag="$3"
+            shift 3
+            if grep -q "$tag" "$file"; then
+              echo "already present: $tag"
+              return 0
+            fi
+            if ! grep -F -q "$anchor" "$file"; then
+              echo "missing anchor in $file: $anchor"
+              exit 1
+            fi
+            tmp=$(mktemp)
+            done_it=0
+            while IFS= read -r line || [ -n "$line" ]; do
+              if [ "$done_it" = 0 ] && printf '%s\n' "$line" | grep -F -q "$anchor"; then
+                printf '%s\n' "$@" >> "$tmp"
+                done_it=1
+              fi
+              printf '%s\n' "$line" >> "$tmp"
+            done < "$file"
+            mv "$tmp" "$file"
+          }
+          decl() {
+            file="$1"
+            proto="$2"
+            if grep -q "$proto" "$file"; then
+              return 0
+            fi
+            printf '\n#ifdef CONFIG_KSU\nextern %s\n#endif\n' "$proto" >> "$file"
+          }
+
+          add_before fs/exec.c 'if (IS_ERR(filename))' 'ksu_handle_execveat(' \
+            '#ifdef CONFIG_KSU' \
+            '	ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);' \
+            '#endif'
+          add_before fs/exec.c 'putname(filename);' 'ksu_handle_post_execveat(' \
+            '#ifdef CONFIG_KSU' \
+            '	ksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);' \
+            '#endif'
+          add_before fs/open.c 'if (mode & ~S_IRWXO)' 'ksu_handle_faccessat(' \
+            '#ifdef CONFIG_KSU' \
+            '	ksu_handle_faccessat(&dfd, &filename, &mode, NULL);' \
+            '#endif'
+          add_before fs/read_write.c 'struct fd f = fdget_pos(fd);' 'ksu_handle_sys_read(' \
+            '#ifdef CONFIG_KSU' \
+            '	ksu_handle_sys_read(fd, &buf, &count);' \
+            '#endif'
+          add_before fs/stat.c 'error = vfs_fstatat(' 'ksu_handle_stat(' \
+            '#ifdef CONFIG_KSU' \
+            '	ksu_handle_stat(&dfd, &filename, &flag);' \
+            '	ksu_handle_vfs_fstat(&dfd, &filename, &flag, &stat);' \
+            '#endif'
+          add_before kernel/sys.c 'kruid = make_kuid' 'ksu_handle_setresuid(' \
+            '#ifdef CONFIG_KSU' \
+            '	(void)ksu_handle_setresuid(ruid, euid, suid);' \
+            '#endif'
+          add_before kernel/reboot.c 'if (magic1 != LINUX_REBOOT_MAGIC1)' 'ksu_handle_sys_reboot(' \
+            '#ifdef CONFIG_KSU' \
+            '	ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);' \
+            '#endif'
+          add_before drivers/input/input.c 'if (is_event_supported(type, dev->evbit, EV_MAX))' 'ksu_handle_input_handle_event(' \
+            '#ifdef CONFIG_KSU' \
+            '	ksu_handle_input_handle_event(&type, &code, &value);' \
+            '#endif'
+
+          decl fs/exec.c 'int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);'
+          decl fs/exec.c 'int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags, int *retval);'
+          decl fs/open.c 'int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);'
+          decl fs/read_write.c 'int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);'
+          decl fs/stat.c 'int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);'
+          decl fs/stat.c 'int ksu_handle_vfs_fstat(int *dfd, const char __user **filename_user, int *flags, struct stat *stat);'
+          decl kernel/sys.c 'int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);'
+          decl kernel/reboot.c 'int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);'
+          decl drivers/input/input.c 'int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);'
+
+          echo "=== hook sites ==="
+          grep -n 'ksu_handle_execveat\|ksu_handle_post_execveat\|ksu_handle_faccessat\|ksu_handle_sys_read\|ksu_handle_stat\|ksu_handle_vfs_fstat\|ksu_handle_setresuid\|ksu_handle_sys_reboot\|ksu_handle_input_handle_event' \
+            fs/exec.c fs/open.c fs/read_write.c fs/stat.c kernel/sys.c kernel/reboot.c drivers/input/input.c
+
       - name: Fix known source breaks
         working-directory: kernel
         run: |
@@ -169,21 +251,8 @@ jobs:
           sed -i 's|#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0) // probe_kernel_read|#if 0 /* already static inline in uaccess.h */|' \
             drivers/fgetpriority/main.c
           grep -n 'copy_from_kernel_nofault\|probe_kernel_read' drivers/fgetpriority/main.c | head -20
-          if ! grep -q 'define SUSFS_LOGI_RL' fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h; then
-            tmp=$(mktemp)
-            printf '%s\n' \
-              '#include <linux/printk.h>' \
-              '#ifndef SUSFS_LOGI_RL' \
-              '#define SUSFS_LOGI_RL(fmt, ...) pr_info_ratelimited("susfs: " fmt, ##__VA_ARGS__)' \
-              '#endif' \
-              '' > "$tmp"
-            cat fs/susfs.c >> "$tmp"
-            mv "$tmp" fs/susfs.c
-          fi
-          head -6 fs/susfs.c
           sed -i 's/SUSFS_LOGI_RL(/pr_info_ratelimited(/g' fs/susfs.c
-          grep -n 'SUSFS_LOGI_RL\|pr_info_ratelimited' fs/susfs.c | head -20
-          if grep -q 'SUSFS_LOGI_RL' fs/susfs.c; then
+          if grep -q 'SUSFS_LOGI_RL(' fs/susfs.c; then
             echo "SUSFS_LOGI_RL calls remain"
             exit 1
           fi
@@ -255,6 +324,7 @@ jobs:
             -e 's/^# CONFIG_KSU is not set/CONFIG_KSU=y/' \
             -e 's/^CONFIG_KSU_SUSFS=.*/CONFIG_KSU_SUSFS=y/' \
             -e 's/^# CONFIG_KSU_SUSFS is not set/CONFIG_KSU_SUSFS=y/' \
+            -e 's/^CONFIG_KSU_MANUAL_HOOK=y/# CONFIG_KSU_MANUAL_HOOK is not set/' \
             out/.config
           make $COMMON olddefconfig
           echo "=== Key config ==="
