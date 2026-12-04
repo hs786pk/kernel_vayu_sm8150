@@ -1,0 +1,135 @@
+name: Build Vayu Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: "Defconfig (leave empty to auto-detect vayu defconfig)"
+        default: ""
+      kernel_name:
+        description: "Name shown in zip"
+        default: "InfinityX2.9-Vayu"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - name: Checkout default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev \
+            build-essential zip python3 cpio lz4 xz-utils \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Get Clang toolchain
+        run: |
+          git clone --depth=1 https://github.com/kdrag0n/proton-clang.git $HOME/clang
+          echo "$HOME/clang/bin" >> $GITHUB_PATH
+
+      - name: Detect defconfig
+        run: |
+          echo "Branch: $(git rev-parse --abbrev-ref HEAD)"
+          echo "Available vayu configs:"
+          find arch/arm64/configs -iname '*vayu*' || true
+          DEF="${{ github.event.inputs.defconfig }}"
+          if [ -z "$DEF" ]; then
+            F=$(find arch/arm64/configs -iname '*vayu*defconfig' | sort | head -n1)
+            [ -z "$F" ] && { echo "No vayu defconfig found, set the input manually"; exit 1; }
+            DEF="${F#arch/arm64/configs/}"
+          fi
+          echo "Using defconfig: $DEF"
+          echo "DEFCONFIG=$DEF" >> $GITHUB_ENV
+
+      - name: Build kernel
+        run: |
+          export ARCH=arm64 SUBARCH=arm64
+          export KBUILD_BUILD_USER=hs786pk
+          export KBUILD_BUILD_HOST=github-actions
+          ARGS="O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm \
+                OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+                CROSS_COMPILE=aarch64-linux-gnu- \
+                CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+                CLANG_TRIPLE=aarch64-linux-gnu- \
+                HOSTCFLAGS=-fuse-ld=lld"
+          make $ARGS $DEFCONFIG
+          set -o pipefail
+          make -j$(nproc) $ARGS 2>&1 | tee build.log
+          # build dtbo.img if the tree supports it (ignore if not)
+          make -j$(nproc) $ARGS dtbo.img 2>&1 | tee -a build.log || true
+          echo "--- boot outputs ---"
+          ls -la out/arch/arm64/boot/ || true
+
+      - name: Package AnyKernel3 zip
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
+          rm -rf ak3/.git ak3/.github ak3/README.md ak3/modules ak3/patch ak3/ramdisk
+
+          BOOT=out/arch/arm64/boot
+          if [ -f $BOOT/Image.gz-dtb ]; then
+            cp $BOOT/Image.gz-dtb ak3/
+          elif [ -f $BOOT/Image ]; then
+            cp $BOOT/Image ak3/
+            DTBS=$(find $BOOT/dts -name '*.dtb' | sort)
+            [ -n "$DTBS" ] && cat $DTBS > ak3/dtb
+          elif [ -f $BOOT/Image.gz ]; then
+            cp $BOOT/Image.gz ak3/
+            DTBS=$(find $BOOT/dts -name '*.dtb' | sort)
+            [ -n "$DTBS" ] && cat $DTBS > ak3/dtb
+          else
+            echo "No kernel image found"; exit 1
+          fi
+          [ -f $BOOT/dtbo.img ] && cp $BOOT/dtbo.img ak3/
+
+          cat > ak3/anykernel.sh <<'EOF'
+          properties() { '
+          kernel.string=Custom kernel for Poco X3 Pro (vayu)
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=vayu
+          device.name2=bhima
+          supported.versions=
+          '; }
+
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
+          EOF
+
+          cd ak3
+          ZIP="${{ github.event.inputs.kernel_name }}-$(date +%Y%m%d-%H%M).zip"
+          zip -r9 ../$ZIP . -x '*.git*'
+          unzip -l ../$ZIP
+          echo "ZIP=$ZIP" >> $GITHUB_ENV
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP }}
+          path: ${{ env.ZIP }}
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
