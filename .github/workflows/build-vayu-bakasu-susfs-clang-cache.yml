@@ -155,14 +155,24 @@ jobs:
           ' drivers/kernelsu/compat/kernel_compat.h > /tmp/kernel_compat.h
           mv /tmp/kernel_compat.h drivers/kernelsu/compat/kernel_compat.h
           grep -n -A1 'copy_from_kernel_nofault' drivers/kernelsu/compat/kernel_compat.h | head -20
-      - name: Inspect BakaSU hooks
+
+          
+      - name: Inspect BakaSU hook check
         working-directory: kernel
         continue-on-error: true
         run: |
+          echo "=== inline_hook_check.mk ==="
+          cat KernelSU/kernel/tools/inline_hook_check.mk
+          echo "=== tools dir ==="
+          ls -la KernelSU/kernel/tools
           echo "=== Kconfig HOOK ==="
-          grep -n -B2 -A8 'HOOK' drivers/kernelsu/Kconfig || echo "(no match)"
+          grep -n -B2 -A8 'HOOK' KernelSU/kernel/Kconfig || echo "(no match)"
+          echo "=== Makefile refs ==="
+          grep -n 'inline_hook\|HOOK' KernelSU/kernel/Makefile KernelSU/kernel/Kbuild || echo "(no match)"
           echo "=== hook symbols ==="
-          grep -rn 'ksu_handle_execveat\|ksu_handle_sys_read\|ksu_handle_sys_reboot\|ksu_handle_input\|ksu_handle_post_execve' drivers/kernelsu || echo "(no match)"     
+          grep -rn 'ksu_handle_execveat\|ksu_handle_sys_read\|ksu_handle_sys_reboot\|ksu_handle_input\|ksu_handle_post_execve' KernelSU/kernel || echo "(no match)"     
+          
+          
       - name: Insert BakaSU SUSFS hooks
         working-directory: kernel
         run: |
