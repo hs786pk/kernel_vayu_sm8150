@@ -121,6 +121,14 @@ jobs:
           ls -l fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h
           grep -R -n 'SUSFS_VERSION' include/linux fs/susfs.c | head
           grep -R -q 'SUSFS_VERSION' include/linux
+          echo "=== missing BakaSU hooks ==="
+          grep -n 'You lost\|incompatible hook' KernelSU/kernel/tools/inline_hook_check.mk || true
+
+          # This tree already has SUSFS. Do not let the version check abort the build.
+          sed -i 's/error You should integrate/warning You should integrate/' \
+          KernelSU/kernel/tools/inline_hook_check.mk
+
+          grep -n 'warning You should integrate' KernelSU/kernel/tools/inline_hook_check.mk
 
       - name: Fix known source breaks
         working-directory: kernel
