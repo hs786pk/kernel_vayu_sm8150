@@ -113,8 +113,12 @@ jobs:
           COMMON="O=out ARCH=arm64 CC=clang$X LD=ld.lld$X AR=llvm-ar$X NM=llvm-nm$X OBJCOPY=llvm-objcopy$X OBJDUMP=llvm-objdump$X STRIP=llvm-strip$X CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu-"
           echo "WF_COMMON=$COMMON" >> "$GITHUB_ENV"
 
-          # Prefer fragments (recommended for A14/A15)
-          if [ -f arch/arm64/configs/vendor/sm8150-perf_defconfig ]; then
+          # Prefer the ready-made vayu_defconfig (safest on this branch)
+          if [ -f arch/arm64/configs/vayu_defconfig ]; then
+            echo "Using vayu_defconfig"
+            make $COMMON vayu_defconfig
+          elif [ -f arch/arm64/configs/vendor/sm8150-perf_defconfig ]; then
+            echo "Using sm8150-perf + fragments"
             make $COMMON vendor/sm8150-perf_defconfig
             for f in vendor/debugfs.config vendor/xiaomi/sm8150-common.config vendor/xiaomi/vayu.config; do
               if [ -f "arch/arm64/configs/$f" ]; then
@@ -126,31 +130,38 @@ jobs:
             done
             make $COMMON olddefconfig
           else
-            # Fallback
-            make $COMMON vayu_defconfig || make $COMMON defconfig
+            echo "Falling back to defconfig"
+            make $COMMON defconfig
           fi
 
+          # Fix the CPU mask symbols that were empty (this was the crash)
+          # SM8150 = 4× little (0-3) + 3× big (4-6) + 1× prime (7)
+          scripts/config --file out/.config --set-str LITTLE_CPU_MASK 0x0f
+          scripts/config --file out/.config --set-str BIG_CPU_MASK    0x70
+          scripts/config --file out/.config --set-str PRIME_CPU_MASK  0x80
+
+          # Optional: disable LTO/CFI if requested
           if [ "$WF_DISABLE_LTO" = "true" ]; then
             for o in LTO_CLANG LTO THINLTO CFI_CLANG_SHADOW CFI_CLANG CFI; do
               scripts/config --file out/.config -d $o || true
             done
             scripts/config --file out/.config -e LTO_NONE || true
-            make $COMMON olddefconfig
           fi
 
+          # LOCALVERSION
           LV=$(printf '%s' "$WF_LOCALVERSION" | tr -c 'A-Za-z0-9._-' '-')
           scripts/config --file out/.config --set-str LOCALVERSION "$LV" -d LOCALVERSION_AUTO || true
 
-          # Useful options for Infinity X / modern ROMs
+          # Useful options
           scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e DEFAULT_BBR -d DEFAULT_CUBIC || true
           scripts/config --file out/.config -e SDCARD_FS || true
           scripts/config --file out/.config -e KALLSYMS -e KALLSYMS_ALL || true
 
+          # Final non-interactive update
           make $COMMON olddefconfig
 
           echo "=== Key config ==="
-          grep -E 'CONFIG_LOCALVERSION|MACH_XIAOMI_VAYU|CONFIG_LTO|CONFIG_CFI|TCP_CONG_BBR|DEFAULT_TCP_CONG|SDCARD_FS|KALLSYMS' out/.config || true
-
+          grep -E 'CONFIG_LOCALVERSION|LITTLE_CPU_MASK|BIG_CPU_MASK|PRIME_CPU_MASK|CONFIG_LTO|CONFIG_CFI|TCP_CONG_BBR|DEFAULT_TCP_CONG|SDCARD_FS|KALLSYMS' out/.config || true
       - name: Build (Image + dtbs + dtbo)
         working-directory: kernel
         run: |
