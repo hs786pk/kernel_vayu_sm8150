@@ -177,60 +177,65 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import re, sys
+          import re, sys, pathlib
 
-          def read(p): return open(p).read()
+          KS = [p.read_text(errors="ignore") for p in pathlib.Path("drivers/kernelsu").rglob("*")
+                if p.is_file() and p.suffix in (".c", ".h")]
+          def has_sym(sym):
+              return any(re.search(r'\b' + sym + r'\s*\(', t) for t in KS)
 
-          def decl(path, proto):
-              s = read(path)
-              if proto in s:
-                  return
-              incs = list(re.finditer(r'^#include.*\n', s, re.M))
-              pos = incs[-1].end() if incs else 0
-              s = s[:pos] + f"\n#ifdef CONFIG_KSU\nextern {proto}\n#endif\n" + s[pos:]
-              open(path, "w").write(s)
+          errors = []
 
-          def hook(path, func, anchor, tag, lines):
-              s = read(path)
-              if tag in s:
-                  print(f"[skip] {path}: {tag}"); return
-              m = re.search(func, s)
-              if not m:
-                  sys.exit(f"[FAIL] {path}: function not found: {func}")
-              i = s.find(anchor, m.end())
+          def hook(path, func, anchor, sym, proto, call):
+              s = pathlib.Path(path).read_text()
+              if f"{sym}(" in s:
+                  print(f"[skip] {path}: {sym} already present"); return
+              if not has_sym(sym):
+                  print(f"[skip-nosym] {path}: {sym} not defined in drivers/kernelsu"); return
+              start = 0
+              if func:
+                  m = re.search(func, s)
+                  if not m:
+                      errors.append(f"{path}: function not found: {func}"); return
+                  start = m.end()
+              elif s.count(anchor) != 1:
+                  errors.append(f"{path}: anchor not unique ({s.count(anchor)}x): {anchor}"); return
+              i = s.find(anchor, start)
               if i < 0:
-                  sys.exit(f"[FAIL] {path}: anchor not found after '{func}': {anchor}")
+                  errors.append(f"{path}: anchor not found: {anchor}"); return
               ls = s.rfind("\n", 0, i) + 1
-              block = "#ifdef CONFIG_KSU\n" + "".join(l + "\n" for l in lines) + "#endif\n"
-              s = s[:ls] + block + s[ls:]
-              open(path, "w").write(s)
-              print(f"[ok]   {path}: {tag}")
+              block = ("#ifdef CONFIG_KSU\n{\n"
+                       f"\textern {proto};\n"
+                       f"\t{call}\n"
+                       "}\n#endif\n")
+              pathlib.Path(path).write_text(s[:ls] + block + s[ls:])
+              print(f"[ok]   {path}: {sym}")
 
-          hook("fs/exec.c", r'int do_execveat_common\(', 'if (IS_ERR(filename))', 'ksu_handle_execveat(',
-               ["\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);"])
-          hook("fs/exec.c", r'int do_execveat_common\(', 'putname(filename);', 'ksu_handle_post_execveat(',
-               ["\tksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);"])
-          hook("fs/open.c", r'long do_faccessat\(', 'if (mode & ~S_IRWXO)', 'ksu_handle_faccessat(',
-               ["\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);"])
-          hook("fs/read_write.c", r'ssize_t ksys_read\(', 'struct fd f = fdget_pos(fd);', 'ksu_handle_sys_read(',
-               ["\tksu_handle_sys_read(fd, &buf, &count);"])
-          hook("fs/stat.c", r'SYSCALL_DEFINE4\(newfstatat', 'error = vfs_fstatat(', 'ksu_handle_stat(',
-               ["\tksu_handle_stat(&dfd, &filename, &flag);"])
-          hook("kernel/sys.c", r'SYSCALL_DEFINE3\(setresuid', 'kruid = make_kuid', 'ksu_handle_setresuid(',
-               ["\t(void)ksu_handle_setresuid(ruid, euid, suid);"])
-          hook("kernel/reboot.c", r'SYSCALL_DEFINE4\(reboot', 'if (magic1 != LINUX_REBOOT_MAGIC1)', 'ksu_handle_sys_reboot(',
-               ["\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);"])
-          hook("drivers/input/input.c", r'void input_event\(', 'if (is_event_supported(type, dev->evbit, EV_MAX))', 'ksu_handle_input_handle_event(',
-               ["\tksu_handle_input_handle_event(&type, &code, &value);"])
+          hook("fs/exec.c", None, "if (IS_ERR(filename))", "ksu_handle_execveat",
+               "int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags)",
+               "ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);")
+          hook("fs/open.c", r'SYSCALL_DEFINE3\(faccessat', "if (mode & ~S_IRWXO)", "ksu_handle_faccessat",
+               "int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags)",
+               "ksu_handle_faccessat(&dfd, &filename, &mode, NULL);")
+          hook("fs/read_write.c", r'SYSCALL_DEFINE3\(read,', "struct fd f = fdget_pos(fd);", "ksu_handle_sys_read",
+               "int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr)",
+               "ksu_handle_sys_read(fd, &buf, &count);")
+          hook("fs/stat.c", r'SYSCALL_DEFINE4\(newfstatat', "error = vfs_fstatat(", "ksu_handle_stat",
+               "int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags)",
+               "ksu_handle_stat(&dfd, &filename, &flag);")
+          hook("kernel/sys.c", r'SYSCALL_DEFINE3\(setresuid', "kruid = make_kuid", "ksu_handle_setresuid",
+               "int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid)",
+               "(void)ksu_handle_setresuid(ruid, euid, suid);")
+          hook("kernel/reboot.c", r'SYSCALL_DEFINE4\(reboot', "if (magic1 != LINUX_REBOOT_MAGIC1", "ksu_handle_sys_reboot",
+               "int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg)",
+               "ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);")
+          hook("drivers/input/input.c", r'void input_event\(', "if (is_event_supported(type, dev->evbit, EV_MAX))", "ksu_handle_input_handle_event",
+               "int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value)",
+               "ksu_handle_input_handle_event(&type, &code, &value);")
 
-          decl("fs/exec.c", "int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);")
-          decl("fs/exec.c", "int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags, int *retval);")
-          decl("fs/open.c", "int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);")
-          decl("fs/read_write.c", "int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);")
-          decl("fs/stat.c", "int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);")
-          decl("kernel/sys.c", "int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);")
-          decl("kernel/reboot.c", "int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);")
-          decl("drivers/input/input.c", "int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);")
+          if errors:
+              for e in errors: print("[FAIL]", e)
+              sys.exit(1)
           PY
       - name: Fix known source breaks
         working-directory: kernel
