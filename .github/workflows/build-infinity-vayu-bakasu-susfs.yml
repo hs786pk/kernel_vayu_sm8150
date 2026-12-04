@@ -1,4 +1,4 @@
-name: Build Vayu Kernel (Infinity X 2.9)
+name: Build Vayu Kernel BakaSU SUSFS (Infinity X 2.9)
 
 on:
   workflow_dispatch:
