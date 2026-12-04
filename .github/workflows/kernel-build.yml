@@ -38,8 +38,8 @@ jobs:
       LOCALVERSION: ${{ inputs.kernel_string }}
       MODE: ${{ inputs.build_mode }}
       CLANG_VER: ${{ inputs.clang_version || 'r547379' }}
-      KBUILD_BUILD_USER: github
-      KBUILD_BUILD_HOST: actions
+      KBUILD_BUILD_USER: hasnain
+      KBUILD_BUILD_HOST: vayu
 
     steps:
       - name: Free disk space and add swap
