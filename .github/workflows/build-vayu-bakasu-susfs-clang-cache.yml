@@ -155,23 +155,14 @@ jobs:
           ' drivers/kernelsu/compat/kernel_compat.h > /tmp/kernel_compat.h
           mv /tmp/kernel_compat.h drivers/kernelsu/compat/kernel_compat.h
           grep -n -A1 'copy_from_kernel_nofault' drivers/kernelsu/compat/kernel_compat.h | head -20
-      - name: Inspect hook sites
+      - name: Inspect BakaSU hooks
         working-directory: kernel
         continue-on-error: true
         run: |
-          show() { echo "=== $1 :: $2 ==="; grep -n -E "$2" "$1" | head -8 || echo "(no match)"; }
-          show fs/exec.c 'do_execveat_common|IS_ERR\(filename\)|putname\(filename\)'
-          show fs/open.c 'do_faccessat|S_IRWXO'
-          show fs/read_write.c 'ksys_read|SYSCALL_DEFINE3\(read|fdget_pos'
-          show fs/stat.c 'newfstatat|vfs_fstatat|vfs_statx|ksu_'
-          show kernel/sys.c 'SYSCALL_DEFINE3\(setresuid|make_kuid|ksu_'
-          show kernel/reboot.c 'SYSCALL_DEFINE4\(reboot|LINUX_REBOOT_MAGIC1|ksu_'
-          show drivers/input/input.c 'void input_event|is_event_supported|ksu_'
-          echo "=== existing KSU hooks anywhere ==="
-          grep -rn 'ksu_handle_' fs kernel drivers/input include --include=*.c --include=*.h | head -40
-          echo "=== BakaSU hook docs / exports ==="
-          ls drivers/kernelsu | head -50
-          grep -rn 'ksu_handle_[a-z_]*(' drivers/kernelsu --include=*.c --include=*.h | grep -v '^\s*//' | head -40
+          echo "=== Kconfig HOOK ==="
+          grep -n -B2 -A8 'HOOK' drivers/kernelsu/Kconfig || echo "(no match)"
+          echo "=== hook symbols ==="
+          grep -rn 'ksu_handle_execveat\|ksu_handle_sys_read\|ksu_handle_sys_reboot\|ksu_handle_input\|ksu_handle_post_execve' drivers/kernelsu || echo "(no match)"     
       - name: Insert BakaSU SUSFS hooks
         working-directory: kernel
         run: |
