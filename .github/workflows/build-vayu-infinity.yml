@@ -106,7 +106,7 @@ jobs:
             clang-18 --version | head -1
           fi
 
-            - name: Configure kernel
+      - name: Configure kernel
         working-directory: kernel
         run: |
           X="$WF_CLANG_SUFFIX"
@@ -165,7 +165,7 @@ jobs:
           # Fail the job here if masks are still blank or quoted
           grep -qx 'CONFIG_LITTLE_CPU_MASK=15' out/.config
           grep -qx 'CONFIG_BIG_CPU_MASK=112' out/.config
-          grep -qx 'CONFIG_PRIME_CPU_MASK=128' out/.config     
+          grep -qx 'CONFIG_PRIME_CPU_MASK=128' out/.config
       - name: Build (Image + dtbs + dtbo)
         working-directory: kernel
         run: |
