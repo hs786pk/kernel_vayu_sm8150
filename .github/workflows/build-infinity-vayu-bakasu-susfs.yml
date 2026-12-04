@@ -153,7 +153,23 @@ jobs:
 
           sed -i 's|#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0) // probe_kernel_read|#if 0 /* already static inline in uaccess.h */|' \
             drivers/fgetpriority/main.c
-          grep -n 'copy_from_kernel_nofault\|probe_kernel_read' drivers/fgetpriority/main.c | head -20
+          grep -n 'copy_from_kernel_nofault\|probe_kernel_read' drivers/fgetpriority/main.c | head -2
+          python3 - << 'PY'
+          om pathlib import Path
+          = Path("fs/susfs.c")
+          = p.read_text()
+          ard = """#include <linux/printk.h>
+          fndef SUSFS_LOGI_RL
+          efine SUSFS_LOGI_RL(fmt, ...) pr_info_ratelimited("susfs: " fmt, ##__VA_ARGS__)
+          ndif
+          
+          "
+           "SUSFS_LOGI_RL(fmt" not in t:
+            p.write_text(guard + t)
+            print("added SUSFS_LOGI_RL")
+          se:
+            print("SUSFS_LOGI_RL already defined")
+          
 
       - name: Configure kernel
         working-directory: kernel
