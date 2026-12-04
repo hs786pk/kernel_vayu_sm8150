@@ -1,4 +1,4 @@
-name: Build Vayu Kernel BakaSU SUSFS clang cache - fixed hooks
+name: Build Vayu Kernel BakaSU SUSFS clang cache (Infinity X 2.9) v3 gated hooks
 
 on:
   workflow_dispatch:
@@ -138,8 +138,10 @@ jobs:
         working-directory: kernel
         run: |
           set -euo pipefail
-          curl -LSs https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh -o /tmp/ksu-setup.sh
-          bash /tmp/ksu-setup.sh main
+          BAKASU_REF=8f80c0678b562177ebd96ac7a5b5310e6a21cb72
+          curl -LSs https://raw.githubusercontent.com/Baka-SU/BakaSU/$BAKASU_REF/kernel/setup.sh -o /tmp/ksu-setup.sh
+          bash /tmp/ksu-setup.sh $BAKASU_REF
+          test "$(git -C KernelSU rev-parse HEAD)" = "$BAKASU_REF" || { echo "::error::BakaSU not at pinned commit"; exit 1; }
           test -e drivers/kernelsu/Makefile
           echo "=== SUSFS already in source ==="
           ls -l fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h
@@ -163,138 +165,155 @@ jobs:
           mv /tmp/kernel_compat.h drivers/kernelsu/compat/kernel_compat.h
           grep -n -A1 'copy_from_kernel_nofault' drivers/kernelsu/compat/kernel_compat.h | head -20
 
-      - name: Insert BakaSU SUSFS hooks
-        if: inputs.build_mode != 'no-ksu'
-        working-directory: kernel
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import re, sys, pathlib
-
-          KS = [p.read_text(errors="ignore") for p in pathlib.Path("drivers/kernelsu").rglob("*")
-                if p.is_file() and p.suffix in (".c", ".h")]
-          def has_sym(sym):
-              return any(re.search(r'\b' + sym + r'\s*\(', t) for t in KS)
-
-          errors = []
-
-          def hook(path, func, anchor, sym, proto, call):
-              s = pathlib.Path(path).read_text()
-              if f"{sym}(" in s:
-                  print(f"[skip] {path}: {sym} already present"); return
-              if not has_sym(sym):
-                  print(f"[skip-nosym] {path}: {sym} not defined in drivers/kernelsu"); return
-              start = 0
-              if func:
-                  m = re.search(func, s)
-                  if not m:
-                      errors.append(f"{path}: function not found: {func}"); return
-                  start = m.end()
-              elif s.count(anchor) != 1:
-                  errors.append(f"{path}: anchor not unique ({s.count(anchor)}x): {anchor}"); return
-              i = s.find(anchor, start)
-              if i < 0:
-                  errors.append(f"{path}: anchor not found: {anchor}"); return
-              ls = s.rfind("\n", 0, i) + 1
-              block = ("#ifdef CONFIG_KSU\n{\n"
-                       f"\textern {proto};\n"
-                       f"\t{call}\n"
-                       "}\n#endif\n")
-              pathlib.Path(path).write_text(s[:ls] + block + s[ls:])
-              print(f"[ok]   {path}: {sym}")
-
-          hook("fs/read_write.c", r'SYSCALL_DEFINE3\(read,', "struct fd f = fdget_pos(fd);", "ksu_handle_sys_read",
-               "int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr)",
-               "ksu_handle_sys_read(fd, &buf, &count);")
-          hook("fs/stat.c", r'int vfs_statx_fd\(', "fdput(f);", "ksu_handle_vfs_fstat",
-               "void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr)",
-               "if (!error)\n\t\tksu_handle_vfs_fstat(fd, &stat->size);")
-          hook("kernel/sys.c", r'SYSCALL_DEFINE3\(setresuid', "kruid = make_kuid", "ksu_handle_setresuid",
-               "int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid)",
-               "(void)ksu_handle_setresuid(ruid, euid, suid);")
-          hook("kernel/reboot.c", r'SYSCALL_DEFINE4\(reboot', "if (magic1 != LINUX_REBOOT_MAGIC1", "ksu_handle_sys_reboot",
-               "int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg)",
-               "ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);")
-          hook("drivers/input/input.c", r'void input_event\(', "if (is_event_supported(type, dev->evbit, EV_MAX))", "ksu_handle_input_handle_event",
-               "int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value)",
-               "ksu_handle_input_handle_event(&type, &code, &value);")
-
-          if errors:
-              for e in errors: print("[FAIL]", e)
-              sys.exit(1)
-          PY
-          echo "=== hook sites ==="
-          grep -n 'ksu_handle_execveat\|ksu_handle_faccessat\|ksu_handle_sys_read\|ksu_handle_stat\|ksu_handle_vfs_fstat\|ksu_handle_setresuid\|ksu_handle_sys_reboot\|ksu_handle_input_handle_event' \
-            fs/exec.c fs/open.c fs/read_write.c fs/stat.c kernel/sys.c kernel/reboot.c drivers/input/input.c
-          echo "=== context around vfs_fstat hook ==="
-          grep -n -B6 -A4 'ksu_handle_vfs_fstat(fd' fs/stat.c || true
-
-      - name: Install corrected exec/faccessat/stat hooks
+      - name: Insert BakaSU SUSFS hooks (gated, matches working Infinity-Kernel)
         if: inputs.build_mode != 'no-ksu'
         working-directory: kernel
         run: |
           set -euo pipefail
           python3 - <<'PY'
           #!/usr/bin/env python3
-          """Run from kernel root AFTER BakaSU setup. Installs correct 4.14 SUSFS-inline hooks.
-          BakaSU (CONFIG_KSU_SUSFS) expects ksu_handle_faccessat/stat(struct filename **),
-          so we getname() ourselves, hook, then look up via the filename (not the user ptr)."""
+          """Install BakaSU SUSFS-inline hooks for 4.14 (mirrors the known-good Infinity-Kernel hooks).
+          Run from kernel root. Every hook is gated like upstream: no_su check + allow-uid check."""
           import pathlib, sys
 
-          def rw(path, fn):
-              p = pathlib.Path(path); s = p.read_text(); n = fn(s)
-              if n == s: sys.exit(f"[FAIL] no change: {path}")
-              p.write_text(n); print(f"[ok] {path}")
+          def patch(path, edits):
+              p = pathlib.Path(path); s = p.read_text()
+              for old, new, *opt in edits:
+                  if new in s and opt == ['idem']:
+                      continue
+                  if s.count(old) != 1:
+                      sys.exit(f"[FAIL] {path}: anchor x{s.count(old)}: {old[:70]!r}")
+                  s = s.replace(old, new)
+              p.write_text(s); print(f"[ok] {path}")
 
-          # 1) non-static wrapper around static filename_lookup()
-          def namei(s):
-              if "ksu_filename_lookup" in s: return s
-              return s + ("\n#ifdef CONFIG_KSU\n"
-                "int ksu_filename_lookup(int dfd, struct filename *name, unsigned flags, struct path *path)\n"
-                "{\n\treturn filename_lookup(dfd, name, flags, path, NULL);\n}\n#endif\n")
-          rw("fs/namei.c", namei)
+          # namei: filename_lookup must be non-static
+          patch("fs/namei.c", [("static int filename_lookup(int dfd, struct filename *name, unsigned flags,",
+                                "int filename_lookup(int dfd, struct filename *name, unsigned flags,")])
 
-          # 2) faccessat
-          def opn(s):
-              old = "retry:\n\tres = user_path_at(dfd, filename, lookup_flags, &path);\n"
-              assert s.count(old) == 1, "faccessat anchor"
-              new = ("retry:\n#ifdef CONFIG_KSU\n\t{\n"
-                "\t\textern int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode, int *flags);\n"
-                "\t\textern int ksu_filename_lookup(int dfd, struct filename *name, unsigned flags, struct path *path);\n"
-                "\t\tstruct filename *kfn = getname_flags(filename, lookup_flags, NULL);\n"
-                "\t\tif (IS_ERR(kfn)) {\n\t\t\tres = PTR_ERR(kfn);\n\t\t} else {\n"
-                "\t\t\tksu_handle_faccessat(&dfd, &kfn, &mode, NULL);\n"
-                "\t\t\tres = ksu_filename_lookup(dfd, kfn, lookup_flags, &path);\n\t\t}\n\t}\n"
-                "#else\n\tres = user_path_at(dfd, filename, lookup_flags, &path);\n#endif\n")
-              return s.replace(old, new)
-          rw("fs/open.c", opn)
+          # exec
+          patch("fs/exec.c", [
+           ('#include "internal.h"\n',
+            '#include "internal.h"\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif\n'),
+           ("static int __do_execve_file(int fd, struct filename *filename,",
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "extern struct static_key_true ksu_su_compat_enabled;\n"
+            "extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;\n"
+            "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n"
+            "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n"
+            "extern int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags, int *retval);\n"
+            "#endif\n\nstatic int __do_execve_file(int fd, struct filename *filename,"),
+           ("\tstruct files_struct *displaced;\n\tint retval;\n\n\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);\n",
+            "\tstruct files_struct *displaced;\n\tint retval;\n#ifdef CONFIG_KSU_SUSFS\n\tbool is_su_session = false;\n#endif\n\n"
+            "\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);\n"
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "\tif (likely(susfs_is_current_proc_no_su()))\n\t\tgoto orig_flow;\n"
+            "\tif (static_branch_likely(&ksu_su_compat_enabled)) {\n"
+            "\t\tif (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted))\n"
+            "\t\t\tis_su_session = !ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"
+            "\t\telse\n"
+            "\t\t\tis_su_session = !ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n"
+            "\t}\norig_flow:\n#endif\n"),
+           ("out_unmark:\n\tcurrent->fs->in_exec = 0;\n\tcurrent->in_execve = 0;\n\nout_free:\n",
+            "out_unmark:\n\tcurrent->fs->in_exec = 0;\n\tcurrent->in_execve = 0;\n\n"
+            "#ifdef CONFIG_KSU_SUSFS\n\tif (unlikely(is_su_session))\n"
+            "\t\t(void)ksu_handle_post_execveat_sucompat(&fd, &filename, &argv, &envp, &flags, &retval);\n#endif\n\nout_free:\n"),
+          ])
 
-          # 3) stat (vfs_statx covers stat/lstat/newfstatat/fstatat)
-          def st(s):
-              old = "retry:\n\terror = user_path_at(dfd, filename, lookup_flags, &path);\n"
-              assert s.count(old) == 1, "vfs_statx anchor"
-              new = ("retry:\n#ifdef CONFIG_KSU\n\t{\n"
-                "\t\textern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);\n"
-                "\t\textern int ksu_filename_lookup(int dfd, struct filename *name, unsigned flags, struct path *path);\n"
-                "\t\tstruct filename *kfn = getname_flags(filename, lookup_flags, NULL);\n"
-                "\t\tif (IS_ERR(kfn)) {\n\t\t\terror = PTR_ERR(kfn);\n\t\t} else {\n"
-                "\t\t\tksu_handle_stat(&dfd, &kfn, &flags);\n"
-                "\t\t\terror = ksu_filename_lookup(dfd, kfn, lookup_flags, &path);\n\t\t}\n\t}\n"
-                "#else\n\terror = user_path_at(dfd, filename, lookup_flags, &path);\n#endif\n")
-              return s.replace(old, new)
-          rw("fs/stat.c", st)
+          # faccessat
+          patch("fs/open.c", [
+           ("#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT\n#include <linux/susfs_def.h>\n#endif\n",
+            "#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif\n"),
+           ("SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)\n{\n",
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "extern struct static_key_true ksu_su_compat_enabled;\n"
+            "extern bool __ksu_is_allow_uid_for_current(uid_t uid);\n"
+            "extern int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode, int *flags);\n"
+            "extern int filename_lookup(int dfd, struct filename *name, unsigned flags, struct path *path, struct path *root);\n"
+            "#endif\n\nSYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)\n{\n#ifdef CONFIG_KSU_SUSFS\n\tstruct filename *fname = NULL;\n#endif\n"),
+           ("retry:\n\tres = user_path_at(dfd, filename, lookup_flags, &path);\n",
+            "retry:\n#ifdef CONFIG_KSU_SUSFS\n\tfname = getname_flags(filename, lookup_flags, NULL);\n\n"
+            "\tif (likely(susfs_is_current_proc_no_su()))\n\t\tgoto orig_flow;\n\n"
+            "\tif (static_branch_likely(&ksu_su_compat_enabled)) {\n"
+            "\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))\n"
+            "\t\t\tksu_handle_faccessat(&dfd, &fname, &mode, NULL);\n\t}\n\n"
+            "orig_flow:\n\tres = filename_lookup(dfd, fname, lookup_flags, &path, NULL);\n"
+            "\t/* filename_lookup() consumes fname */\n#else\n\tres = user_path_at(dfd, filename, lookup_flags, &path);\n#endif\n"),
+          ])
 
-          # 4) exec: hook must come AFTER the IS_ERR(filename) bail-out
-          def ex(s):
-              old = "\tif (IS_ERR(filename))\n\t\treturn PTR_ERR(filename);\n"
-              assert s.count(old) == 1, "exec anchor"
-              new = old + ("#ifdef CONFIG_KSU\n\t{\n"
-                "\t\textern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n"
-                "\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n\t}\n#endif\n")
-              return s.replace(old, new)
-          rw("fs/exec.c", ex)
+          # stat
+          patch("fs/stat.c", [
+           ("int vfs_statx_fd(unsigned int fd, struct kstat *stat,",
+            "#ifdef CONFIG_KSU_SUSFS\n"
+            "extern struct static_key_true ksu_is_init_rc_hook_enabled;\n"
+            "extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);\n"
+            "extern struct static_key_true ksu_su_compat_enabled;\n"
+            "extern bool __ksu_is_allow_uid_for_current(uid_t uid);\n"
+            "extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);\n"
+            "extern int filename_lookup(int dfd, struct filename *name, unsigned flags, struct path *path, struct path *root);\n"
+            "#endif\n\nint vfs_statx_fd(unsigned int fd, struct kstat *stat,"),
+           ("\t\t\t\t    request_mask, query_flags);\n\t\tfdput(f);\n\t}\n\treturn error;\n}\nEXPORT_SYMBOL(vfs_statx_fd);",
+            "\t\t\t\t    request_mask, query_flags);\n#ifdef CONFIG_KSU_SUSFS\n"
+            "\t\tif (static_branch_unlikely(&ksu_is_init_rc_hook_enabled))\n\t\t\tksu_handle_vfs_fstat(fd, &stat->size);\n#endif\n"
+            "\t\tfdput(f);\n\t}\n\treturn error;\n}\nEXPORT_SYMBOL(vfs_statx_fd);"),
+           ("\tunsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;\n\n\tif ((flags & ~(AT_SYMLINK_NOFOLLOW",
+            "\tunsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;\n#ifdef CONFIG_KSU_SUSFS\n\tstruct filename *fname = NULL;\n#endif\n\n\tif ((flags & ~(AT_SYMLINK_NOFOLLOW"),
+           ("retry:\n\terror = user_path_at(dfd, filename, lookup_flags, &path);\n",
+            "retry:\n#ifdef CONFIG_KSU_SUSFS\n\tfname = getname_flags(filename, lookup_flags, NULL);\n\n"
+            "\tif (likely(susfs_is_current_proc_no_su()))\n\t\tgoto orig_flow;\n\n"
+            "\tif (static_branch_likely(&ksu_su_compat_enabled)) {\n"
+            "\t\tif (unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))\n"
+            "\t\t\tksu_handle_stat(&dfd, &fname, &flags);\n\t}\n\n"
+            "orig_flow:\n\terror = filename_lookup(dfd, fname, lookup_flags, &path, NULL);\n"
+            "\t/* filename_lookup() consumes fname */\n#else\n\terror = user_path_at(dfd, filename, lookup_flags, &path);\n#endif\n"),
+          ])
+
+          # read (init.rc injection)
+          patch("fs/read_write.c", [
+           ("SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)\n{\n\tstruct fd f = fdget_pos(fd);\n\tssize_t ret = -EBADF;\n",
+            "#ifdef CONFIG_KSU_SUSFS\nextern struct static_key_true ksu_is_init_rc_hook_enabled;\n"
+            "extern int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);\n#endif\n\n"
+            "SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)\n{\n\tstruct fd f = fdget_pos(fd);\n\tssize_t ret = -EBADF;\n"
+            "#ifdef CONFIG_KSU_SUSFS\n\tif (static_branch_unlikely(&ksu_is_init_rc_hook_enabled))\n\t\tksu_handle_sys_read(fd, &buf, &count);\n#endif\n"),
+          ])
+
+          # setresuid
+          patch("kernel/sys.c", [
+           ("SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)\n{",
+            "#ifdef CONFIG_KSU_SUSFS\nextern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);\n#endif\n\n"
+            "SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)\n{"),
+           ("\tksuid = make_kuid(ns, suid);\n\n\tif ((ruid != (uid_t) -1) && !uid_valid(kruid))\n\t\treturn -EINVAL;\n",
+            "\tksuid = make_kuid(ns, suid);\n\n#ifdef CONFIG_KSU_SUSFS\n\tif (ksu_handle_setresuid(ruid, euid, suid))\n\t\tpr_info(\"Something wrong with ksu_handle_setresuid()\\n\");\n#endif\n"
+            "\tif ((ruid != (uid_t) -1) && !uid_valid(kruid))\n\t\treturn -EINVAL;\n"),
+          ])
+
+          # reboot
+          patch("kernel/reboot.c", [
+           ("SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,\n\t\tvoid __user *, arg)\n{\n\tstruct pid_namespace *pid_ns = task_active_pid_ns(current);\n\tchar buffer[256];\n\tint ret = 0;\n",
+            "#ifdef CONFIG_KSU_SUSFS\nextern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);\n#endif\n\n"
+            "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,\n\t\tvoid __user *, arg)\n{\n\tstruct pid_namespace *pid_ns = task_active_pid_ns(current);\n\tchar buffer[256];\n\tint ret = 0;\n"
+            "#ifdef CONFIG_KSU_SUSFS\n\tif (system_state == SYSTEM_RUNNING)\n\t\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n#endif\n"),
+          ])
+
+          # input
+          patch("drivers/input/input.c", [
+           ("static void input_handle_event(struct input_dev *dev,\n\t\t\t       unsigned int type, unsigned int code, int value)\n{\n\tint disposition = input_get_disposition(dev, type, code, &value);\n",
+            "#ifdef CONFIG_KSU_SUSFS\nextern struct static_key_true ksu_is_input_hook_enabled;\n"
+            "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);\n#endif\n\n"
+            "static void input_handle_event(struct input_dev *dev,\n\t\t\t       unsigned int type, unsigned int code, int value)\n{\n\tint disposition = input_get_disposition(dev, type, code, &value);\n"
+            "#ifdef CONFIG_KSU_SUSFS\n\tif (static_branch_unlikely(&ksu_is_input_hook_enabled))\n\t\tksu_handle_input_handle_event(&type, &code, &value);\n#endif\n"),
+          ])
+
+          # selinux: allow init -> su transition under NNP/nosuid
+          patch("security/selinux/hooks.c", [
+           ("{\n\tint nnp = (bprm->unsafe & LSM_UNSAFE_NO_NEW_PRIVS);\n\tint nosuid = !mnt_may_suid(bprm->file->f_path.mnt);\n\tint rc;\n\tu32 av;\n\n\tif (!nnp && !nosuid)\n\t\treturn 0; /* neither NNP nor nosuid */\n\n\tif (new_tsec->sid == old_tsec->sid)\n\t\treturn 0; /* No change in credentials */\n",
+            "{\n#ifdef CONFIG_KSU\n\tstatic u32 ksu_sid;\n\tchar *secdata;\n\tint error;\n\tu32 seclen;\n#endif\n\tint nnp = (bprm->unsafe & LSM_UNSAFE_NO_NEW_PRIVS);\n\tint nosuid = !mnt_may_suid(bprm->file->f_path.mnt);\n\tint rc;\n\tu32 av;\n\n\tif (!nnp && !nosuid)\n\t\treturn 0; /* neither NNP nor nosuid */\n\n\tif (new_tsec->sid == old_tsec->sid)\n\t\treturn 0; /* No change in credentials */\n\n"
+            "#ifdef CONFIG_KSU\n\tif (!ksu_sid)\n\t\tsecurity_secctx_to_secid(\"u:r:su:s0\", strlen(\"u:r:su:s0\"), &ksu_sid);\n\n"
+            "\terror = security_secid_to_secctx(old_tsec->sid, &secdata, &seclen);\n\tif (!error) {\n\t\trc = strcmp(\"u:r:init:s0\", secdata);\n\t\tsecurity_release_secctx(secdata, seclen);\n"
+            "\t\tif (rc == 0 && new_tsec->sid == ksu_sid)\n\t\t\treturn 0;\n\t}\n#endif\n"),
+          ])
           PY
-          grep -n 'ksu_handle_execveat\|ksu_handle_faccessat\|ksu_handle_stat\|ksu_filename_lookup' fs/exec.c fs/open.c fs/stat.c fs/namei.c
+          echo "=== hook sites ==="
+          grep -n 'ksu_handle_\|ksu_is_\|ksu_su_compat' fs/exec.c fs/open.c fs/read_write.c fs/stat.c kernel/sys.c kernel/reboot.c drivers/input/input.c | head -80
 
       - name: Fix known source breaks
         working-directory: kernel
