@@ -1,4 +1,4 @@
-name: Build Vayu Kernel BakaSU SUSFS clang cache (Infinity X 2.9) v3 gated hooks
+name: Build Kernel BakaSU SUSFS clang cache
 
 on:
   workflow_dispatch:
