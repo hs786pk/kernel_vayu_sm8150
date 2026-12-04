@@ -155,37 +155,7 @@ jobs:
           ' drivers/kernelsu/compat/kernel_compat.h > /tmp/kernel_compat.h
           mv /tmp/kernel_compat.h drivers/kernelsu/compat/kernel_compat.h
           grep -n -A1 'copy_from_kernel_nofault' drivers/kernelsu/compat/kernel_compat.h | head -20
-      - name: Inspect vfs_fstat hook
-        working-directory: kernel
-        continue-on-error: true
-        run: |
-          echo "=== definition / docs ==="
-          grep -rn 'vfs_fstat' KernelSU/kernel || echo "(no match)"
-          echo "=== manual_hook_check.mk (stat parts) ==="
-          grep -n -B2 -A6 'stat' KernelSU/kernel/tools/manual_hook_check.mk
-          echo "=== Kbuild 145-215 ==="
-          sed -n '145,215p' KernelSU/kernel/Kbuild
-          echo "=== fs/stat.c 170-260 ==="
-          sed -n '170,260p' fs/stat.c
-          echo "=== fs/stat.c fstat syscalls ==="
-          grep -n 'SYSCALL_DEFINE.*fstat\|vfs_fstat\|vfs_getattr' fs/stat.c
-          
-      - name: Inspect BakaSU hook check
-        working-directory: kernel
-        continue-on-error: true
-        run: |
-          echo "=== inline_hook_check.mk ==="
-          cat KernelSU/kernel/tools/inline_hook_check.mk
-          echo "=== tools dir ==="
-          ls -la KernelSU/kernel/tools
-          echo "=== Kconfig HOOK ==="
-          grep -n -B2 -A8 'HOOK' KernelSU/kernel/Kconfig || echo "(no match)"
-          echo "=== Makefile refs ==="
-          grep -n 'inline_hook\|HOOK' KernelSU/kernel/Makefile KernelSU/kernel/Kbuild || echo "(no match)"
-          echo "=== hook symbols ==="
-          grep -rn 'ksu_handle_execveat\|ksu_handle_sys_read\|ksu_handle_sys_reboot\|ksu_handle_input\|ksu_handle_post_execve' KernelSU/kernel || echo "(no match)"     
-          
-          
+
       - name: Insert BakaSU SUSFS hooks
         working-directory: kernel
         run: |
@@ -237,6 +207,11 @@ jobs:
           hook("fs/stat.c", r'SYSCALL_DEFINE4\(newfstatat', "error = vfs_fstatat(", "ksu_handle_stat",
                "int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags)",
                "ksu_handle_stat(&dfd, &filename, &flag);")
+          # inline hook check requires ksu_handle_vfs_fstat in fs/stat.c;
+          # it lives in the fstat-by-fd path, right before fdput() in vfs_statx_fd()
+          hook("fs/stat.c", r'int vfs_statx_fd\(', "fdput(f);", "ksu_handle_vfs_fstat",
+               "void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr)",
+               "if (!error)\n\t\tksu_handle_vfs_fstat(fd, &stat->size);")
           hook("kernel/sys.c", r'SYSCALL_DEFINE3\(setresuid', "kruid = make_kuid", "ksu_handle_setresuid",
                "int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid)",
                "(void)ksu_handle_setresuid(ruid, euid, suid);")
@@ -251,6 +226,12 @@ jobs:
               for e in errors: print("[FAIL]", e)
               sys.exit(1)
           PY
+          echo "=== hook sites ==="
+          grep -n 'ksu_handle_execveat\|ksu_handle_faccessat\|ksu_handle_sys_read\|ksu_handle_stat\|ksu_handle_vfs_fstat\|ksu_handle_setresuid\|ksu_handle_sys_reboot\|ksu_handle_input_handle_event' \
+            fs/exec.c fs/open.c fs/read_write.c fs/stat.c kernel/sys.c kernel/reboot.c drivers/input/input.c
+          echo "=== context around vfs_fstat hook ==="
+          grep -n -B6 -A4 'ksu_handle_vfs_fstat(fd' fs/stat.c || true
+
       - name: Fix known source breaks
         working-directory: kernel
         run: |
@@ -311,9 +292,9 @@ jobs:
           scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e DEFAULT_BBR -d DEFAULT_CUBIC || true
           scripts/config --file out/.config -e SDCARD_FS || true
           scripts/config --file out/.config -e KALLSYMS -e KALLSYMS_ALL || true
+          # BakaSU: 4.14 tree -> manual hook mode (tracepoint hook is 5.10+ GKI only)
           scripts/config --file out/.config -e KSU
-          scripts/config --file out/.config -d KSU_TRACEPOINT_HOOK || true
-          scripts/config --file out/.config -d KSU_MANUAL_HOOK || true
+          scripts/config --file out/.config -d KSU_TRACEPOINT_HOOK -e KSU_MANUAL_HOOK
           scripts/config --file out/.config -e KSU_SUSFS
           for o in \
             KSU_SUSFS_SUS_PATH \
@@ -334,7 +315,6 @@ jobs:
             -e 's/^# CONFIG_KSU is not set/CONFIG_KSU=y/' \
             -e 's/^CONFIG_KSU_SUSFS=.*/CONFIG_KSU_SUSFS=y/' \
             -e 's/^# CONFIG_KSU_SUSFS is not set/CONFIG_KSU_SUSFS=y/' \
-            -e 's/^CONFIG_KSU_MANUAL_HOOK=y/# CONFIG_KSU_MANUAL_HOOK is not set/' \
             out/.config
           make $COMMON olddefconfig
           echo "=== Key config ==="
@@ -344,6 +324,7 @@ jobs:
           grep -qx 'CONFIG_PRIME_CPU_MASK=128' out/.config
           grep -qx 'CONFIG_KSU=y' out/.config
           grep -qx 'CONFIG_KSU_SUSFS=y' out/.config
+          grep -qx 'CONFIG_KSU_MANUAL_HOOK=y' out/.config
 
       - name: Build Image + dtbs
         working-directory: kernel
