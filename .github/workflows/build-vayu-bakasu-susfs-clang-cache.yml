@@ -292,9 +292,10 @@ jobs:
           scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e DEFAULT_BBR -d DEFAULT_CUBIC || true
           scripts/config --file out/.config -e SDCARD_FS || true
           scripts/config --file out/.config -e KALLSYMS -e KALLSYMS_ALL || true
-          # BakaSU: 4.14 tree -> manual hook mode (tracepoint hook is 5.10+ GKI only)
+          # KSU_SUSFS is a member of the hooking-method choice (SUSFS inline hook mode);
+          # enabling it deselects tracepoint/manual hook, which is intended.
           scripts/config --file out/.config -e KSU
-          scripts/config --file out/.config -d KSU_TRACEPOINT_HOOK -e KSU_MANUAL_HOOK
+          scripts/config --file out/.config -d KSU_TRACEPOINT_HOOK -d KSU_MANUAL_HOOK
           scripts/config --file out/.config -e KSU_SUSFS
           for o in \
             KSU_SUSFS_SUS_PATH \
@@ -324,7 +325,6 @@ jobs:
           grep -qx 'CONFIG_PRIME_CPU_MASK=128' out/.config
           grep -qx 'CONFIG_KSU=y' out/.config
           grep -qx 'CONFIG_KSU_SUSFS=y' out/.config
-          grep -qx 'CONFIG_KSU_MANUAL_HOOK=y' out/.config
 
       - name: Build Image + dtbs
         working-directory: kernel
