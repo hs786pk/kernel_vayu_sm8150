@@ -155,92 +155,83 @@ jobs:
           ' drivers/kernelsu/compat/kernel_compat.h > /tmp/kernel_compat.h
           mv /tmp/kernel_compat.h drivers/kernelsu/compat/kernel_compat.h
           grep -n -A1 'copy_from_kernel_nofault' drivers/kernelsu/compat/kernel_compat.h | head -20
-
+      - name: Inspect hook sites
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          show() { echo "=== $1 :: $2 ==="; grep -n -E "$2" "$1" | head -8 || echo "(no match)"; }
+          show fs/exec.c 'do_execveat_common|IS_ERR\(filename\)|putname\(filename\)'
+          show fs/open.c 'do_faccessat|S_IRWXO'
+          show fs/read_write.c 'ksys_read|SYSCALL_DEFINE3\(read|fdget_pos'
+          show fs/stat.c 'newfstatat|vfs_fstatat|vfs_statx|ksu_'
+          show kernel/sys.c 'SYSCALL_DEFINE3\(setresuid|make_kuid|ksu_'
+          show kernel/reboot.c 'SYSCALL_DEFINE4\(reboot|LINUX_REBOOT_MAGIC1|ksu_'
+          show drivers/input/input.c 'void input_event|is_event_supported|ksu_'
+          echo "=== existing KSU hooks anywhere ==="
+          grep -rn 'ksu_handle_' fs kernel drivers/input include --include=*.c --include=*.h | head -40
+          echo "=== BakaSU hook docs / exports ==="
+          ls drivers/kernelsu | head -50
+          grep -rn 'ksu_handle_[a-z_]*(' drivers/kernelsu --include=*.c --include=*.h | grep -v '^\s*//' | head -40
       - name: Insert BakaSU SUSFS hooks
         working-directory: kernel
         run: |
           set -euo pipefail
-          add_before() {
-            file="$1"
-            anchor="$2"
-            tag="$3"
-            shift 3
-            if grep -q "$tag" "$file"; then
-              echo "already present: $tag"
-              return 0
-            fi
-            if ! grep -F -q "$anchor" "$file"; then
-              echo "missing anchor in $file: $anchor"
-              exit 1
-            fi
-            tmp=$(mktemp)
-            done_it=0
-            while IFS= read -r line || [ -n "$line" ]; do
-              if [ "$done_it" = 0 ] && printf '%s\n' "$line" | grep -F -q "$anchor"; then
-                printf '%s\n' "$@" >> "$tmp"
-                done_it=1
-              fi
-              printf '%s\n' "$line" >> "$tmp"
-            done < "$file"
-            mv "$tmp" "$file"
-          }
-          decl() {
-            file="$1"
-            proto="$2"
-            if grep -q "$proto" "$file"; then
-              return 0
-            fi
-            printf '\n#ifdef CONFIG_KSU\nextern %s\n#endif\n' "$proto" >> "$file"
-          }
+          python3 - <<'PY'
+          import re, sys
 
-          add_before fs/exec.c 'if (IS_ERR(filename))' 'ksu_handle_execveat(' \
-            '#ifdef CONFIG_KSU' \
-            '	ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);' \
-            '#endif'
-          add_before fs/exec.c 'putname(filename);' 'ksu_handle_post_execveat(' \
-            '#ifdef CONFIG_KSU' \
-            '	ksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);' \
-            '#endif'
-          add_before fs/open.c 'if (mode & ~S_IRWXO)' 'ksu_handle_faccessat(' \
-            '#ifdef CONFIG_KSU' \
-            '	ksu_handle_faccessat(&dfd, &filename, &mode, NULL);' \
-            '#endif'
-          add_before fs/read_write.c 'struct fd f = fdget_pos(fd);' 'ksu_handle_sys_read(' \
-            '#ifdef CONFIG_KSU' \
-            '	ksu_handle_sys_read(fd, &buf, &count);' \
-            '#endif'
-          add_before fs/stat.c 'error = vfs_fstatat(' 'ksu_handle_stat(' \
-            '#ifdef CONFIG_KSU' \
-            '	ksu_handle_stat(&dfd, &filename, &flag);' \
-            '	ksu_handle_vfs_fstat(&dfd, &filename, &flag, &stat);' \
-            '#endif'
-          add_before kernel/sys.c 'kruid = make_kuid' 'ksu_handle_setresuid(' \
-            '#ifdef CONFIG_KSU' \
-            '	(void)ksu_handle_setresuid(ruid, euid, suid);' \
-            '#endif'
-          add_before kernel/reboot.c 'if (magic1 != LINUX_REBOOT_MAGIC1)' 'ksu_handle_sys_reboot(' \
-            '#ifdef CONFIG_KSU' \
-            '	ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);' \
-            '#endif'
-          add_before drivers/input/input.c 'if (is_event_supported(type, dev->evbit, EV_MAX))' 'ksu_handle_input_handle_event(' \
-            '#ifdef CONFIG_KSU' \
-            '	ksu_handle_input_handle_event(&type, &code, &value);' \
-            '#endif'
+          def read(p): return open(p).read()
 
-          decl fs/exec.c 'int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);'
-          decl fs/exec.c 'int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags, int *retval);'
-          decl fs/open.c 'int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);'
-          decl fs/read_write.c 'int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);'
-          decl fs/stat.c 'int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);'
-          decl fs/stat.c 'int ksu_handle_vfs_fstat(int *dfd, const char __user **filename_user, int *flags, struct stat *stat);'
-          decl kernel/sys.c 'int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);'
-          decl kernel/reboot.c 'int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);'
-          decl drivers/input/input.c 'int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);'
+          def decl(path, proto):
+              s = read(path)
+              if proto in s:
+                  return
+              incs = list(re.finditer(r'^#include.*\n', s, re.M))
+              pos = incs[-1].end() if incs else 0
+              s = s[:pos] + f"\n#ifdef CONFIG_KSU\nextern {proto}\n#endif\n" + s[pos:]
+              open(path, "w").write(s)
 
-          echo "=== hook sites ==="
-          grep -n 'ksu_handle_execveat\|ksu_handle_post_execveat\|ksu_handle_faccessat\|ksu_handle_sys_read\|ksu_handle_stat\|ksu_handle_vfs_fstat\|ksu_handle_setresuid\|ksu_handle_sys_reboot\|ksu_handle_input_handle_event' \
-            fs/exec.c fs/open.c fs/read_write.c fs/stat.c kernel/sys.c kernel/reboot.c drivers/input/input.c
+          def hook(path, func, anchor, tag, lines):
+              s = read(path)
+              if tag in s:
+                  print(f"[skip] {path}: {tag}"); return
+              m = re.search(func, s)
+              if not m:
+                  sys.exit(f"[FAIL] {path}: function not found: {func}")
+              i = s.find(anchor, m.end())
+              if i < 0:
+                  sys.exit(f"[FAIL] {path}: anchor not found after '{func}': {anchor}")
+              ls = s.rfind("\n", 0, i) + 1
+              block = "#ifdef CONFIG_KSU\n" + "".join(l + "\n" for l in lines) + "#endif\n"
+              s = s[:ls] + block + s[ls:]
+              open(path, "w").write(s)
+              print(f"[ok]   {path}: {tag}")
 
+          hook("fs/exec.c", r'int do_execveat_common\(', 'if (IS_ERR(filename))', 'ksu_handle_execveat(',
+               ["\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);"])
+          hook("fs/exec.c", r'int do_execveat_common\(', 'putname(filename);', 'ksu_handle_post_execveat(',
+               ["\tksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);"])
+          hook("fs/open.c", r'long do_faccessat\(', 'if (mode & ~S_IRWXO)', 'ksu_handle_faccessat(',
+               ["\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);"])
+          hook("fs/read_write.c", r'ssize_t ksys_read\(', 'struct fd f = fdget_pos(fd);', 'ksu_handle_sys_read(',
+               ["\tksu_handle_sys_read(fd, &buf, &count);"])
+          hook("fs/stat.c", r'SYSCALL_DEFINE4\(newfstatat', 'error = vfs_fstatat(', 'ksu_handle_stat(',
+               ["\tksu_handle_stat(&dfd, &filename, &flag);"])
+          hook("kernel/sys.c", r'SYSCALL_DEFINE3\(setresuid', 'kruid = make_kuid', 'ksu_handle_setresuid(',
+               ["\t(void)ksu_handle_setresuid(ruid, euid, suid);"])
+          hook("kernel/reboot.c", r'SYSCALL_DEFINE4\(reboot', 'if (magic1 != LINUX_REBOOT_MAGIC1)', 'ksu_handle_sys_reboot(',
+               ["\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);"])
+          hook("drivers/input/input.c", r'void input_event\(', 'if (is_event_supported(type, dev->evbit, EV_MAX))', 'ksu_handle_input_handle_event(',
+               ["\tksu_handle_input_handle_event(&type, &code, &value);"])
+
+          decl("fs/exec.c", "int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);")
+          decl("fs/exec.c", "int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags, int *retval);")
+          decl("fs/open.c", "int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);")
+          decl("fs/read_write.c", "int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr, size_t *count_ptr);")
+          decl("fs/stat.c", "int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);")
+          decl("kernel/sys.c", "int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);")
+          decl("kernel/reboot.c", "int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);")
+          decl("drivers/input/input.c", "int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);")
+          PY
       - name: Fix known source breaks
         working-directory: kernel
         run: |
