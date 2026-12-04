@@ -155,7 +155,20 @@ jobs:
           ' drivers/kernelsu/compat/kernel_compat.h > /tmp/kernel_compat.h
           mv /tmp/kernel_compat.h drivers/kernelsu/compat/kernel_compat.h
           grep -n -A1 'copy_from_kernel_nofault' drivers/kernelsu/compat/kernel_compat.h | head -20
-
+      - name: Inspect vfs_fstat hook
+        working-directory: kernel
+        continue-on-error: true
+        run: |
+          echo "=== definition / docs ==="
+          grep -rn 'vfs_fstat' KernelSU/kernel || echo "(no match)"
+          echo "=== manual_hook_check.mk (stat parts) ==="
+          grep -n -B2 -A6 'stat' KernelSU/kernel/tools/manual_hook_check.mk
+          echo "=== Kbuild 145-215 ==="
+          sed -n '145,215p' KernelSU/kernel/Kbuild
+          echo "=== fs/stat.c 170-260 ==="
+          sed -n '170,260p' fs/stat.c
+          echo "=== fs/stat.c fstat syscalls ==="
+          grep -n 'SYSCALL_DEFINE.*fstat\|vfs_fstat\|vfs_getattr' fs/stat.c
           
       - name: Inspect BakaSU hook check
         working-directory: kernel
